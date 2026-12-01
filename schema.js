@@ -410,6 +410,8 @@ const DAY_STATUSES = ["normal", "poorSleep", "ill", "stressed"];
 const DELOAD_SCOPES = ["muscle", "whole"];
 const DELOAD_TRIGGERS = ["drop", "wellness+drop", "backstop", "manual"];
 // "cancelled" is an accepted deload stopped by hand before it was done.
+// "superseded" is a backstop offer withdrawn without an answer, because a
+// deload already done made it no longer due.
 // It and cancelledAt were added without a version bump: nothing created
 // Deload records before they existed, so there's no older data to migrate.
 const DELOAD_STATUSES = ["suggested", "accepted", "declined", "expired", "completed", "superseded", "cancelled"];
