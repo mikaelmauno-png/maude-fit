@@ -57,7 +57,9 @@
 //
 // Bumped to 17 for the addition of preferences.defaultLoadIncrement and
 // preferences.restTargetSeconds (see createEmptyDatabase).
-const SCHEMA_VERSION = 17;
+//
+// Bumped to 18 for the addition of Set.reachedFailure below.
+const SCHEMA_VERSION = 18;
 
 // Every piece of app data lives under this one localStorage key, as a single
 // JSON string. One key is simpler to export, import, and reason about than
@@ -125,9 +127,20 @@ const MUSCLE_GROUPS = [
 //   load:       80,                    // kilograms, always a number
 //   reps:       8,
 //   rir:        2,                     // reps in reserve; null only for warmups
+//   reachedFailure: false,             // see below
 //   isWarmup:   false,
 //   performedAt: "2026-08-31T17:42:11.000Z"
 // }
+//
+// About `reachedFailure`: true means one more rep was attempted and not
+// completed. `reps` counts only the completed reps, so a set of 6 good reps
+// and a failed 7th is reps: 6, reachedFailure: true (and rir: 0, since
+// nothing was left). This is kept apart from rir because RIR 0 is a guess
+// ("I don't think I had another"), while a failed rep is something that
+// actually happened — the training engine can use the difference to check
+// how accurate the RIR guesses are. false for a working set that didn't
+// fail; null for warmups, and for sets logged before this field existed
+// (version 17 and older), where nobody recorded either way.
 //
 // Note that load, reps, and rir are three separate numeric fields. Storing
 // "3x8 @ 80kg" as a string would be easier today and useless later.
@@ -646,6 +659,20 @@ function migrateFrom16To17(database) {
   database.schemaVersion = 17;
 }
 
+// Version 17 sets have no reachedFailure. Whether those sets ended in a
+// failed rep was never recorded, so null ("not recorded") is the only
+// honest value — false would claim they didn't fail, which nobody knows.
+// Setting it only where it's missing means running this twice changes
+// nothing.
+function migrateFrom17To18(database) {
+  for (const set of database.sets) {
+    if (set.reachedFailure === undefined) {
+      set.reachedFailure = null;
+    }
+  }
+  database.schemaVersion = 18;
+}
+
 // Keyed by the version each migration upgrades *from*. Versions with no
 // entry here (1-3) are too old to migrate and are still refused.
 const MIGRATIONS = {
@@ -661,7 +688,8 @@ const MIGRATIONS = {
   13: migrateFrom13To14,
   14: migrateFrom14To15,
   15: migrateFrom15To16,
-  16: migrateFrom16To17
+  16: migrateFrom16To17,
+  17: migrateFrom17To18
 };
 
 // Applies migrations one step at a time until the data reaches

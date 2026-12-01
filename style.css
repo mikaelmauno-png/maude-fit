@@ -577,7 +577,7 @@ body:has(.bottom-sheet:not([hidden]))::before {
   color: var(--color-text);
 }
 
-/* "RIR" on its own line, then the six value buttons sharing the full
+/* "RIR" on its own line, then "Fail" and the six value buttons sharing the full
    width below it — beside the label they'd be too narrow for a thumb. */
 .rir-row {
   margin-bottom: 12px;

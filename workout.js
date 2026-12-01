@@ -135,7 +135,7 @@ function renderFreeformReview() {
 
     const repsSpan = document.createElement("span");
     repsSpan.className = "set-pill-reps";
-    repsSpan.textContent = set.isWarmup ? `${set.reps} (warmup)` : `${set.reps} reps`;
+    repsSpan.textContent = set.isWarmup ? `${set.reps} (warmup)` : `${formatRepCount(set)} reps`;
 
     pill.append(weightSpan, repsSpan);
     pill.addEventListener("click", () => openSetEntryPanelForEdit(set.id));
@@ -180,7 +180,7 @@ function buildSetPill(loggedSet, planned, suggestion, setIndex) {
   const repTarget = suggestion
     ?`${targetRepsForSet(suggestion, setIndex)}`
     : formatRepRange(planned.targetRepsMin, planned.targetRepsMax);
-  repsSpan.textContent = loggedSet ? `${loggedSet.reps}/${repTarget}` : repTarget;
+  repsSpan.textContent = loggedSet ? `${formatRepCount(loggedSet)}/${repTarget}` : repTarget;
 
   pill.append(weightSpan, repsSpan);
 
@@ -1563,14 +1563,21 @@ function describeOtherWorkoutNote(pastSession, exerciseId) {
 // "100 kg × 8 · 8 · 7" when every set used the same weight (the usual
 // case), otherwise each set in full: "100×8 · 100×8 · 97.5×7". For a
 // bodyweight exercise the loads are what was added: "BW + 10 kg × 8 · 8".
+// A set's rep count as shown on screen: "6", or "6F" when a 7th rep was
+// attempted and failed. Short, because it sits on small pills and in the
+// one-line "Last time" summary.
+function formatRepCount(set) {
+  return set.reachedFailure ? `${set.reps}F` : `${set.reps}`;
+}
+
 function formatLoadsAndReps(sets) {
   const exercise = findExerciseById(sets[0].exerciseId);
   const everySetSameLoad = sets.every((set) => set.load === sets[0].load);
   if (everySetSameLoad) {
-    return `${formatLoad(sets[0].load, exercise)} × ${sets.map((set) => set.reps).join(" · ")}`;
+    return `${formatLoad(sets[0].load, exercise)} × ${sets.map(formatRepCount).join(" · ")}`;
   }
   const prefix = exercise && exercise.isBodyweight ? "BW + " : "";
-  return sets.map((set) => `${prefix}${set.load}×${set.reps}`).join(" · ");
+  return sets.map((set) => `${prefix}${set.load}×${formatRepCount(set)}`).join(" · ");
 }
 
 
@@ -1607,7 +1614,9 @@ function findExerciseById(exerciseId) {
 function renderSetDraft() {
   loadValueElement.textContent = formatLoad(appState.setDraft.load, findExerciseById(appState.setDraft.exerciseId));
   repsValueElement.textContent = appState.setDraft.reps;
-  renderRirButtons(appState.setDraft.rir);
+  // A failed set highlights "Fail" rather than "0", so it's clear which
+  // of the two was tapped even though both mean RIR 0.
+  renderRirButtons(appState.setDraft.reachedFailure ? RIR_FAIL_BUTTON_VALUE : appState.setDraft.rir);
   rirRow.hidden = appState.setDraft.isWarmup;
   warmupToggleButton.classList.toggle("day-status-option-selected", appState.setDraft.isWarmup);
   // Tells a screen reader the button is on or off, which the colour alone
@@ -1621,8 +1630,15 @@ function renderSetDraft() {
 // the record must say exactly what was logged.
 const RIR_BUTTON_MAX = 5;
 
+// The "Fail" button sits first in the RIR row, so marking a failed set is
+// the same single tap as choosing an RIR. Its dataset value is this word
+// rather than a number so it can't be mixed up with the "0" button.
+const RIR_FAIL_BUTTON_VALUE = "fail";
+
+// `selectedRir` is a number, or RIR_FAIL_BUTTON_VALUE when the set failed.
 function renderRirButtons(selectedRir) {
   rirButtonsElement.innerHTML = "";
+  rirButtonsElement.appendChild(buildRirFailButton());
   const values = [];
   for (let value = 0; value <= RIR_BUTTON_MAX; value++) {
     values.push(value);
@@ -1639,11 +1655,31 @@ function renderRirButtons(selectedRir) {
     rirButton.dataset.value = value;
     rirButton.addEventListener("click", () => {
       appState.setDraft.rir = value;
+      // Choosing a number means the set ended without a failed rep, so
+      // this also undoes an earlier "Fail" tap.
+      appState.setDraft.reachedFailure = false;
       renderSetDraft();
     });
     rirButtonsElement.appendChild(rirButton);
   }
   highlightSelectedButton(rirButtonsElement, "value", selectedRir);
+}
+
+// A failed rep means nothing was left in reserve, so "Fail" also sets RIR
+// to 0: the RIR field stays filled in on every working set, as the data
+// rules require.
+function buildRirFailButton() {
+  const failButton = document.createElement("button");
+  failButton.type = "button";
+  failButton.className = "day-status-option rir-fail-button";
+  failButton.textContent = "Fail";
+  failButton.dataset.value = RIR_FAIL_BUTTON_VALUE;
+  failButton.addEventListener("click", () => {
+    appState.setDraft.rir = 0;
+    appState.setDraft.reachedFailure = true;
+    renderSetDraft();
+  });
+  return failButton;
 }
 
 // Guards against a stepper's typed-number input being stuck open from a
@@ -1682,6 +1718,9 @@ function openSetEntryPanel(exerciseId, planTarget = null) {
     load: chooseStartingLoad(planTarget, suggestion, previous, exercise),
     reps: chooseStartingReps(planTarget, suggestion, previous),
     rir: previous ? previous.rir : 2,
+    // Always starts off, even if last time's set failed: failing is
+    // something that happens during a set, not a plan to repeat.
+    reachedFailure: false,
     isWarmup: false
   };
 
@@ -1770,6 +1809,9 @@ function openSetEntryPanelForEdit(setId) {
     // A warmup's rir is stored as null; the stepper still needs a number to
     // display and count from if the warmup box gets unchecked.
     rir: set.rir === null ? 2 : set.rir,
+    // null (a warmup, or a set from before this was recorded) shows as not
+    // failed; see saveSetDraft for why it stays null unless changed.
+    reachedFailure: set.reachedFailure === true,
     isWarmup: set.isWarmup
   };
 
@@ -2014,6 +2056,23 @@ document.getElementById("cancelSetButton").addEventListener("click", () => {
   keepTappedExerciseInPlace(closeSetEntryPanel);
 });
 
+// What reachedFailure to store when an already-logged set is edited.
+// An old set's null means "never recorded". Opening it to fix, say, the
+// reps shouldn't quietly turn that into false ("didn't fail"), so null is
+// kept unless Fail was tapped or the RIR was changed — choosing an RIR is
+// answering the question, so then false is known.
+function chooseReachedFailureForEdit(existingSet, draft) {
+  if (draft.isWarmup) {
+    return null;
+  }
+  const failureWasUnrecorded = existingSet.reachedFailure === null;
+  const rirIsUnchanged = existingSet.rir === draft.rir;
+  if (failureWasUnrecorded && rirIsUnchanged && !draft.reachedFailure) {
+    return null;
+  }
+  return draft.reachedFailure;
+}
+
 function saveSetDraft() {
   const draft = appState.setDraft;
   // RIR is meaningless for a warmup, so it's stored as null rather than a
@@ -2027,6 +2086,9 @@ function saveSetDraft() {
     const existingSet = appState.database.sets.find((set) => set.id === appState.editingSetId);
     existingSet.load = draft.load;
     existingSet.reps = draft.reps;
+    // Worked out before rir is overwritten, since it compares the old RIR
+    // with the new one.
+    existingSet.reachedFailure = chooseReachedFailureForEdit(existingSet, draft);
     existingSet.rir = rir;
     existingSet.isWarmup = draft.isWarmup;
   } else {
@@ -2044,6 +2106,8 @@ function saveSetDraft() {
       load: draft.load,
       reps: draft.reps,
       rir,
+      // Like rir, meaningless for a warmup, so null rather than false.
+      reachedFailure: draft.isWarmup ? null : draft.reachedFailure,
       isWarmup: draft.isWarmup,
       performedAt: new Date().toISOString()
     };

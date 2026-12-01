@@ -153,7 +153,7 @@ function buildWorkoutHistoryCard(session) {
 
       const repsSpan = document.createElement("span");
       repsSpan.className = "set-pill-reps";
-      repsSpan.textContent = set.isWarmup ? `${set.reps} (warmup)` : `${set.reps} reps`;
+      repsSpan.textContent = set.isWarmup ? `${set.reps} (warmup)` : `${formatRepCount(set)} reps`;
 
       pill.append(weightSpan, repsSpan);
       pill.addEventListener("click", () => openSetEntryPanelForEdit(set.id));
