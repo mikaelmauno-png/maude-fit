@@ -790,12 +790,52 @@ function isDeloadSlotSettled(slot, deload, templates, nowIso) {
   return daysBetween(deload.acceptedAt, nowIso) >= DELOAD_SLOT_LAPSE_DAYS;
 }
 
-function countSettledDeloadSlots(deload, templates, nowIso) {
-  return deload.slots.filter((slot) => isDeloadSlotSettled(slot, deload, templates, nowIso)).length;
+// The workout templates a deload covers, each listed once. A Set drops the
+// repeats, since every exercise in a template has its own slot.
+function listDeloadTemplateIds(deload) {
+  return [...new Set(deload.slots.map((slot) => slot.templateId))];
 }
 
-function isDeloadFinished(deload, templates, nowIso) {
-  return countSettledDeloadSlots(deload, templates, nowIso) === deload.slots.length;
+// True when a finished workout of this template was done as part of this
+// deload with at least one working set logged. A workout opened and
+// finished with nothing in it doesn't count. Catch-up workouts don't
+// either: they make up missed sets, they aren't the template's workout.
+function hasTemplateHadDeloadWorkout(templateId, deload, database) {
+  return database.sessions.some((session) =>
+    session.endedAt !== null &&
+    !session.catchUpExercises &&
+    session.templateId === templateId &&
+    session.deload &&
+    session.deload.deloadId === deload.id &&
+    database.sets.some((set) => set.sessionId === session.id && !set.isWarmup)
+  );
+}
+
+// True when the deload no longer waits for this workout template: it's
+// been done once during the deload, even if some of its exercises were
+// skipped that day. Otherwise it's settled only when every one of its
+// slots is (archived, exercise removed, or lapsed; see isDeloadSlotSettled).
+function isDeloadTemplateSettled(templateId, deload, database, nowIso) {
+  if (hasTemplateHadDeloadWorkout(templateId, deload, database)) {
+    return true;
+  }
+  return deload.slots
+    .filter((slot) => slot.templateId === templateId)
+    .every((slot) => isDeloadSlotSettled(slot, deload, database.workoutTemplates, nowIso));
+}
+
+function countSettledDeloadTemplates(deload, database, nowIso) {
+  return listDeloadTemplateIds(deload)
+    .filter((templateId) => isDeloadTemplateSettled(templateId, deload, database, nowIso)).length;
+}
+
+// A deload is finished once every workout template in it has been done
+// once while it ran. Skipped exercises don't hold it open: the owner
+// chose this, since a workout done the deload way is what the deload is
+// for, and waiting on one skipped exercise would keep the rest of the
+// program in deload for another full rotation.
+function isDeloadFinished(deload, database, nowIso) {
+  return countSettledDeloadTemplates(deload, database, nowIso) === listDeloadTemplateIds(deload).length;
 }
 
 // The exercise that will actually be done for a template exercise in one
@@ -872,16 +912,54 @@ function findLatestIsoString(isoStrings) {
   return isoStrings.reduce((latest, candidate) => (latest === null || candidate > latest ? candidate : latest), null);
 }
 
-// Where the 8 weeks count from: the end of the last completed whole-body
-// deload. Before there's ever been one, the first logged workout, since
-// that's as far back as the app knows anything. Null with no finished
-// workout at all: nothing to deload from yet.
-function findBackstopClockStart(database) {
-  const lastDeloadEnd = findLatestIsoString(
-    database.deloads
-      .filter((deload) => deload.scope === "whole" && deload.status === "completed")
-      .map((deload) => deload.completedAt)
+// When a whole-body deload ended, for the backstop clock, or null when it
+// doesn't count as a deload done.
+//
+// A completed one ends when it was marked completed. A cancelled one still
+// counts if every workout in it had been done the deload way before it was
+// cancelled: that's the same test that would have completed it (see
+// isDeloadFinished), so it was a full deload in practice. This catches
+// deloads cancelled before that rule existed. It ends with the last of
+// its deload workouts, not the cancel, since that's when the lighter
+// training stopped.
+function findWholeDeloadEnd(deload, database) {
+  if (deload.scope !== "whole") {
+    return null;
+  }
+  if (deload.status === "completed") {
+    return deload.completedAt;
+  }
+  if (deload.status !== "cancelled") {
+    return null;
+  }
+  const everyWorkoutDone = listDeloadTemplateIds(deload)
+    .every((templateId) => hasTemplateHadDeloadWorkout(templateId, deload, database));
+  if (!everyWorkoutDone) {
+    return null;
+  }
+  return findLatestIsoString(
+    database.sessions
+      .filter((session) => session.endedAt !== null && session.deload && session.deload.deloadId === deload.id)
+      .map((session) => session.endedAt)
   );
+}
+
+// The end of the most recent whole-body deload that counts, or null if
+// there's never been one.
+function findLastWholeDeloadEnd(database) {
+  return findLatestIsoString(
+    database.deloads
+      .map((deload) => findWholeDeloadEnd(deload, database))
+      .filter((endIso) => endIso !== null)
+  );
+}
+
+// Where the 8 weeks count from: the end of the last whole-body deload
+// (see findWholeDeloadEnd). Before there's ever been one, the first logged
+// workout, since that's as far back as the app knows anything. Null with
+// no finished workout at all: nothing to deload from yet.
+function findBackstopClockStart(database) {
+  const lastDeloadEnd = findLastWholeDeloadEnd(database);
   if (lastDeloadEnd !== null) {
     return lastDeloadEnd;
   }
@@ -899,6 +977,14 @@ function findPendingBackstopOffer(database) {
   ) || null;
 }
 
+// True when 8 weeks have passed since the clock started. An offer waiting
+// for an answer is withdrawn once this turns false, which happens when a
+// deload already done starts counting (see findWholeDeloadEnd).
+function hasBackstopTimePassed(database, nowIso) {
+  const clockStart = findBackstopClockStart(database);
+  return clockStart !== null && daysBetween(clockStart, nowIso) >= BACKSTOP_DAYS_AFTER_DELOAD;
+}
+
 // True when a new backstop offer should be made now. Never while a deload
 // is running or an offer is already waiting. A "Not now" given since the
 // clock started holds the next offer back for two weeks; an older one
@@ -907,10 +993,10 @@ function isBackstopOfferDue(database, nowIso) {
   if (findActiveDeload(database) !== null || findPendingBackstopOffer(database) !== null) {
     return false;
   }
-  const clockStart = findBackstopClockStart(database);
-  if (clockStart === null || daysBetween(clockStart, nowIso) < BACKSTOP_DAYS_AFTER_DELOAD) {
+  if (!hasBackstopTimePassed(database, nowIso)) {
     return false;
   }
+  const clockStart = findBackstopClockStart(database);
   const lastDecline = findLatestIsoString(
     database.deloads
       .filter((deload) => deload.trigger === "backstop" && deload.status === "declined")

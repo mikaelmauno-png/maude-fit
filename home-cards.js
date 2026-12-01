@@ -27,13 +27,14 @@ const deloadCardText = document.getElementById("deloadCardText");
 const startDeloadButton = document.getElementById("startDeloadButton");
 const cancelDeloadButton = document.getElementById("cancelDeloadButton");
 
-// Marks a running deload completed once every slot is settled (see
-// isDeloadSlotSettled). Runs whenever the home screen is shown, because a
-// slot can settle with no workout at all, just by time passing.
+// Marks a running deload completed once every workout template in it is
+// settled (see isDeloadFinished). Runs whenever the home screen is shown,
+// which includes right after a workout is finished, and because a
+// template can also settle with no workout at all, just by time passing.
 function completeDeloadIfFinished() {
   const deload = findActiveDeload(appState.database);
   const nowIso = new Date().toISOString();
-  if (deload && isDeloadFinished(deload, appState.database.workoutTemplates, nowIso)) {
+  if (deload && isDeloadFinished(deload, appState.database, nowIso)) {
     deload.status = "completed";
     deload.completedAt = nowIso;
     saveDatabase(appState.database);
@@ -68,10 +69,11 @@ function renderDeloadCard() {
       "about a third fewer sets, stopping 1–2 reps further from failure.";
     return;
   }
-  const settledCount = countSettledDeloadSlots(deload, appState.database.workoutTemplates, new Date().toISOString());
+  const settledCount = countSettledDeloadTemplates(deload, appState.database, new Date().toISOString());
+  const workoutCount = listDeloadTemplateIds(deload).length;
   deloadCardText.textContent =
-    `Deload in progress: ${settledCount} of ${deload.slots.length} exercises done. ` +
-    "It ends by itself once each one has had its lighter workout.";
+    `Deload in progress: ${settledCount} of ${workoutCount} workouts done. ` +
+    "It ends by itself once each workout has been done once.";
 }
 
 // One tap, no confirmation: starting is easy to undo with Cancel, and
@@ -117,8 +119,22 @@ const workoutBackstopOfferText = document.getElementById("workoutBackstopOfferTe
 // anything being tapped.
 function makeBackstopOfferIfDue() {
   const nowIso = new Date().toISOString();
+  withdrawBackstopOfferIfNoLongerDue(nowIso);
   if (isBackstopOfferDue(appState.database, nowIso)) {
     appState.database.deloads.push(buildBackstopOffer(nowIso));
+    saveDatabase(appState.database);
+  }
+}
+
+// An offer waiting for an answer is withdrawn when the 8 weeks no longer
+// add up, because a deload already done now counts (see findWholeDeloadEnd
+// in deload.js). Withdrawn rather than declined, since "Not now" would
+// only hold the next offer back two weeks instead of a fresh eight. The
+// record is kept, marked "superseded", like every other Deload record.
+function withdrawBackstopOfferIfNoLongerDue(nowIso) {
+  const offer = findPendingBackstopOffer(appState.database);
+  if (offer && !hasBackstopTimePassed(appState.database, nowIso)) {
+    offer.status = "superseded";
     saveDatabase(appState.database);
   }
 }
@@ -128,9 +144,7 @@ function makeBackstopOfferIfDue() {
 function describeBackstopOffer() {
   const clockStart = findBackstopClockStart(appState.database);
   const weeks = Math.floor(daysBetween(clockStart, new Date().toISOString()) / 7);
-  const hasHadDeload = appState.database.deloads.some(
-    (deload) => deload.scope === "whole" && deload.status === "completed"
-  );
+  const hasHadDeload = findLastWholeDeloadEnd(appState.database) !== null;
   const since = hasHadDeload ? "since your last deload" : "of training with no deload";
   return `It's been ${weeks} weeks ${since}. Take a deload now? ` +
     "Each exercise gets one lighter workout: about a third fewer sets, stopping 1–2 reps further from failure.";
